@@ -7,8 +7,18 @@ import threading
 from typing import Any
 
 THREADING_SHUTDOWN_TIMEOUT = 10
+THREADING_ATEXIT_TIMEOUT = 1
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _call_threading_atexits() -> None:
+    """Call the hooks CPython runs just before joining threads on shutdown."""
+    for atexit_call in reversed(threading._threading_atexits):  # noqa: SLF001
+        try:
+            atexit_call()
+        except Exception:
+            _LOGGER.exception("Error calling threading atexit hook")
 
 
 def deadlock_safe_shutdown() -> None:
@@ -16,6 +26,18 @@ def deadlock_safe_shutdown() -> None:
     # threading._shutdown can deadlock forever
     # see https://github.com/justengel/continuous_threading#shutdown-update
     # for additional detail
+    # CPython calls the threading atexit hooks before joining threads.
+    # ThreadPoolExecutor relies on its hook to wake idle workers; without it
+    # they stay blocked until the join timeout expires on every shutdown.
+    # Run the hooks in a daemon thread so a hanging hook cannot block shutdown.
+    atexit_thread = threading.Thread(
+        target=_call_threading_atexits,
+        name="ThreadingShutdownHooks",
+        daemon=True,
+    )
+    atexit_thread.start()
+    atexit_thread.join(THREADING_ATEXIT_TIMEOUT)
+
     remaining_threads = [
         thread
         for thread in threading.enumerate()

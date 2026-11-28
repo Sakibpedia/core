@@ -1,6 +1,7 @@
 """Test Home Assistant thread utils."""
 
 import asyncio
+from threading import Event
 from unittest.mock import Mock, patch
 
 import pytest
@@ -110,3 +111,42 @@ async def test_deadlock_safe_shutdown() -> None:
     assert not dead_thread_mock.join.called
     assert not daemon_thread_mock.join.called
     assert exception_thread_mock.join.call_args[0] == (expected_timeout,)
+
+
+async def test_deadlock_safe_shutdown_calls_threading_atexits() -> None:
+    """Test that shutdown calls the threading atexit hooks in reverse order."""
+    called: list[int] = []
+    done = Event()
+
+    def _first() -> None:
+        called.append(1)
+
+    def _second() -> None:
+        called.append(2)
+        done.set()
+
+    with (
+        patch.object(thread.threading, "_threading_atexits", [_first, _second]),
+        patch("homeassistant.util.threading.enumerate", return_value=[]),
+    ):
+        thread.deadlock_safe_shutdown()
+
+    assert done.wait(1)
+    assert called == [2, 1]
+
+
+async def test_deadlock_safe_shutdown_survives_atexit_error() -> None:
+    """Test that a failing threading atexit hook does not break shutdown."""
+    called = Event()
+
+    def _hook() -> None:
+        called.set()
+        raise RuntimeError("boom")
+
+    with (
+        patch.object(thread.threading, "_threading_atexits", [_hook]),
+        patch("homeassistant.util.threading.enumerate", return_value=[]),
+    ):
+        thread.deadlock_safe_shutdown()
+
+    assert called.is_set()

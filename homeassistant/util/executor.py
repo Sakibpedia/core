@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import linecache
 import logging
 import sys
 from threading import Thread
@@ -32,6 +33,18 @@ def _log_thread_running_at_shutdown(name: str, ident: int) -> None:
     )
 
 
+def _is_idle_worker(thread: Thread) -> bool:
+    """Return whether a worker is blocked waiting for a work item."""
+    if thread.ident is None:
+        return False
+    frame = sys._current_frames().get(thread.ident)  # noqa: SLF001
+    if frame is None:
+        return False
+    return frame.f_code.co_name == "_worker" and "get(block=True)" in linecache.getline(
+        frame.f_code.co_filename, frame.f_lineno
+    )
+
+
 def join_or_interrupt_threads(
     threads: set[Thread], timeout: float, log: bool
 ) -> set[Thread]:
@@ -44,6 +57,11 @@ def join_or_interrupt_threads(
 
         if not thread.is_alive() or thread.ident is None:
             joined.add(thread)
+            continue
+
+        if _is_idle_worker(thread):
+            # Shutdown already queued a sentinel, so the worker exits on its
+            # own. Interrupting it only produces spurious CRITICAL log records.
             continue
 
         if log:

@@ -1,5 +1,6 @@
 """Test Home Assistant executor util."""
 
+import asyncio
 import concurrent.futures
 import time
 from unittest.mock import patch
@@ -52,6 +53,35 @@ async def test_executor_shutdown_only_logs_max_attempts(
     assert "time.sleep(0.2)" in caplog.text
     assert "is still running at shutdown" in caplog.text
     iexecutor.shutdown()
+
+
+async def test_idle_worker_is_not_interrupted() -> None:
+    """Test that an idle worker is left to exit through its shutdown sentinel."""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    pool.submit(time.sleep, 0).result()
+    worker = next(iter(pool._threads))
+
+    with patch.object(executor, "async_raise") as async_raise_mock:
+        joined = executor.join_or_interrupt_threads({worker}, 0.01, False)
+
+    assert worker not in joined
+    async_raise_mock.assert_not_called()
+    pool.shutdown()
+
+
+async def test_busy_worker_is_interrupted() -> None:
+    """Test that a worker running a task is still interrupted."""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(time.sleep, 10)
+    await asyncio.sleep(0.05)
+    worker = next(iter(pool._threads))
+
+    joined = executor.join_or_interrupt_threads({worker}, 0.01, False)
+
+    assert worker not in joined
+    with pytest.raises(SystemExit):
+        future.result()
+    pool.shutdown()
 
 
 async def test_executor_shutdown_does_not_log_shutdown_on_first_attempt(
